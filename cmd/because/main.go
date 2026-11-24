@@ -8,7 +8,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -465,61 +464,132 @@ func safe(s string) string {
 	}, s)
 }
 
+// Transcripts run to several GB, so the last turn is read from the end of the file: a window of
+// tailStart bytes, quadrupled until it holds a real user prompt, and never past tailMax. A window
+// that stops short of any prompt yields the assistant text it does hold.
+const (
+	tailStart = 4 << 20
+	tailMax   = 256 << 20
+)
+
 // lastTurnText returns the assistant text written since the last real user prompt (a prompt, not a
-// tool result), reading the transcript forward and resetting at each prompt.
+// tool result).
 func lastTurnText(path string) (string, error) {
+	return lastTurnTextWindow(path, tailStart, tailMax)
+}
+
+func lastTurnTextWindow(path string, window, max int64) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	for {
+		lines, whole, err := readTail(f, fi.Size(), window)
+		if err != nil {
+			return "", err
+		}
+		// Walk back to the newest prompt; its line and everything after it is the turn.
+		first := -1
+		for i := len(lines) - 1; i >= 0; i-- {
+			if isPrompt, _ := turnEntry(lines[i]); isPrompt {
+				first = i
+				break
+			}
+		}
+		if first < 0 && !whole && window < max {
+			window *= 4
+			continue
+		}
+		var parts []string
+		for _, l := range lines[max0(first):] {
+			if isPrompt, texts := turnEntry(l); !isPrompt {
+				parts = append(parts, texts...)
+			}
+		}
+		return strings.Join(parts, "\n"), nil
+	}
+}
+
+func max0(i int) int {
+	if i < 0 {
+		return 0
+	}
+	return i
+}
+
+// readTail returns the complete lines in the last window bytes of the file, dropping a partial
+// first line. whole reports that the window reached the start of the file.
+func readTail(f *os.File, size, window int64) (lines [][]byte, whole bool, err error) {
+	start := size - window
+	if start < 0 {
+		start = 0
+	}
+	buf := make([]byte, size-start)
+	if _, err := f.ReadAt(buf, start); err != nil && err != io.EOF {
+		return nil, false, err
+	}
+	if start > 0 {
+		i := bytes.IndexByte(buf, '\n')
+		if i < 0 {
+			return nil, false, nil
+		}
+		buf = buf[i+1:]
+	}
+	for _, l := range bytes.Split(buf, []byte{'\n'}) {
+		if len(l) > 0 {
+			lines = append(lines, l)
+		}
+	}
+	return lines, start == 0, nil
+}
+
+// turnEntry classifies one transcript line: a user prompt (string content or a text part, not a
+// tool result), or an assistant entry with its text parts.
+func turnEntry(line []byte) (isPrompt bool, texts []string) {
 	type part struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}
-	type entry struct {
+	var e struct {
 		Type    string `json:"type"`
 		Message struct {
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
-	var parts []string
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
-	for sc.Scan() {
-		var e entry
-		if json.Unmarshal(sc.Bytes(), &e) != nil {
-			continue
+	if json.Unmarshal(line, &e) != nil {
+		return false, nil
+	}
+	c := e.Message.Content
+	switch e.Type {
+	case "user":
+		var s string
+		if json.Unmarshal(c, &s) == nil {
+			return true, nil
 		}
-		c := e.Message.Content
-		switch e.Type {
-		case "user":
-			var s string
-			if json.Unmarshal(c, &s) == nil {
-				parts = nil
-				continue
-			}
-			var ps []part
-			if json.Unmarshal(c, &ps) == nil {
-				for _, p := range ps {
-					if p.Type == "text" {
-						parts = nil
-						break
-					}
+		var ps []part
+		if json.Unmarshal(c, &ps) == nil {
+			for _, p := range ps {
+				if p.Type == "text" {
+					return true, nil
 				}
 			}
-		case "assistant":
-			var ps []part
-			if json.Unmarshal(c, &ps) == nil {
-				for _, p := range ps {
-					if p.Type == "text" {
-						parts = append(parts, p.Text)
-					}
+		}
+	case "assistant":
+		var ps []part
+		if json.Unmarshal(c, &ps) == nil {
+			for _, p := range ps {
+				if p.Type == "text" {
+					texts = append(texts, p.Text)
 				}
 			}
 		}
 	}
-	return strings.Join(parts, "\n"), sc.Err()
+	return false, texts
 }
 
 // prose drops fenced blocks and inline code spans, so a quoted log line or command never counts as
