@@ -20,6 +20,7 @@ import (
 	"runtime/debug"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -291,29 +292,44 @@ func unseen(session string, rows []Row, now time.Time) []Row {
 	if len(rows) == 0 {
 		return nil
 	}
+	if session == "" {
+		return firstUnseen(rows, nil)
+	}
 	dir := stateDir()
-	path := filepath.Join(dir, "seen-"+safe(session))
+	_ = os.MkdirAll(dir, 0o700)
+	// Parallel tool calls run their hooks at once: hold an exclusive lock across the
+	// read and the append, or two of them both read "unseen" and both inject.
+	f, err := os.OpenFile(filepath.Join(dir, "seen-"+safe(session)), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return firstUnseen(rows, nil)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err == nil {
+		defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	}
 	seen := map[string]bool{}
-	if b, err := os.ReadFile(path); err == nil {
+	if b, err := io.ReadAll(f); err == nil {
 		for _, id := range strings.Fields(string(b)) {
 			seen[id] = true
 		}
 	}
+	out := firstUnseen(rows, seen)
+	if len(out) > 0 {
+		for _, r := range out {
+			fmt.Fprintln(f, r.ID)
+		}
+		recordHits(out, now)
+	}
+	return out
+}
+
+// firstUnseen keeps up to maxHits rows whose id is not in seen.
+func firstUnseen(rows []Row, seen map[string]bool) []Row {
 	var out []Row
 	for _, r := range rows {
 		if !seen[r.ID] && len(out) < maxHits {
 			out = append(out, r)
 		}
-	}
-	if len(out) > 0 && session != "" {
-		_ = os.MkdirAll(dir, 0o700)
-		if f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			for _, r := range out {
-				fmt.Fprintln(f, r.ID)
-			}
-			f.Close()
-		}
-		recordHits(out, now)
 	}
 	return out
 }
