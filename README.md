@@ -1,13 +1,40 @@
 # because
 
-A [Claude Code](https://docs.claude.com/en/docs/claude-code) hook that surfaces a known cause at the
-moment its symptom appears.
+`because` is a [Claude Code](https://docs.claude.com/en/docs/claude-code) hook for people who keep
+notes on why things break. When text matching a symptom you wrote down shows up in a tool's output,
+a command, or the agent's own reply, it hands the agent the known cause before the agent starts
+investigating.
+
+## Quick start
+
+Requires Go 1.26 or later, on Linux or macOS.
+
+    go install github.com/justinstimatze/because/cmd/because@latest
+
+Make sure `$(go env GOPATH)/bin` is on your `PATH`. Then add one row (the eight fields are explained
+under [The table](#the-table)) and check that it matches:
+
+    because add staging-down '(?i)staging.{0,80}502 Bad Gateway' out \
+      'Staging is down for the database migration; prod is unaffected.' 2026-10-18 - \
+      '! curl -sf https://staging.example.com/healthz' 'migration plan'
+    because match out 'GET https://staging.example.com/api -> 502 Bad Gateway'
+
+which prints:
+
+    Matches: Treat each as a hypothesis until its check runs:
+    - [staging-down] since 2026-10-18: Staging is down for the database migration; prod is unaffected. Confirm with: `! curl -sf https://staging.example.com/healthz` (exit 0 = still true). Source: migration plan.
+
+To have Claude Code do this on its own, register the hook ([Install](#install)). From then on, when a
+tool's output contains that text, the agent sees the same lines under "That output matches a known
+cause."
+
+## Why
 
 Notes an agent keeps for itself only help when it thinks to look them up, and the miss happens when
-it doesn't know it should: a 403 gets investigated as a mystery while the reason sits in a notes
-file from last week. With `because`, each time you learn why a symptom happens, you add one row to a
-table, keyed on the exact text the agent will next see. The hook then matches that row where the
-text arrives:
+it doesn't know it should: a 403 gets investigated as a mystery while the reason sits in a notes file
+from last week. With `because`, each time you learn why a symptom happens, you add one row to a table,
+keyed on the exact text the agent will next see. The hook then matches that row where the text
+arrives:
 
 | where   | hook        | matched against                                         | effect                                         |
 | ------- | ----------- | ------------------------------------------------------- | ---------------------------------------------- |
@@ -18,14 +45,12 @@ text arrives:
 A row surfaces at most once per session, at most three rows per hit. Each is framed as a hypothesis
 with its check command; whether to run it is the agent's call. At session start the hook
 stays quiet unless some row needs review (see [Staying relevant](#staying-relevant)), and then it
-says so
-in one line.
+says so in one line.
 
 ## The table
 
-`~/.claude/because.tsv` (or `$BECAUSE_FILE`; `because path` prints which). Create and edit it in a
-text editor that keeps tab characters. One row per line, eight
-tab-separated fields; blank lines and `#` comments are ignored:
+`~/.claude/because.tsv` (or `$BECAUSE_FILE`; `because path` prints which). `because add` creates it.
+One row per line, eight tab-separated fields; blank lines and `#` comments are ignored:
 
     id  match  where  cause  since  until  check  source
 
@@ -38,6 +63,22 @@ tab-separated fields; blank lines and `#` comments are ignored:
 - `check` is a shell command whose exit 0 means the cause still holds, or `-` for none. It runs
   under `sh -c` from your home directory, so use absolute or `~` paths.
 - `source` is free text telling the agent where the cause came from, or `-`.
+
+### Adding a row
+
+Add rows with `because add`, never by appending to the file with `>>`. Once the table has a
+`# resolved` line, a row appended to the end lands below it, and a row there is history and never
+matches. `because add` inserts the row above that line, checks it with the same parser `lint` uses,
+refuses a malformed row or an id already in the table, and rewrites the file atomically. Give it the
+eight fields as arguments (an empty `until`, `check` or `source` is written as `-`), or one
+tab-separated row on stdin:
+
+    because add ID MATCH WHERE CAUSE SINCE UNTIL CHECK SOURCE
+    printf '%s\n' "$row" | because add
+
+You can still edit the table by hand in an editor that keeps tab characters. `because lint` fails on
+a live-looking row below `# resolved` (no resolved stamp, not past its until date) and names its
+line; `match` and `hook` warn on stderr.
 
 Rows are never deleted. `because review --apply` moves a row whose until date has passed, or whose
 check exits non-zero, below a `# resolved` line and stamps its source with the date and reason. A
@@ -52,7 +93,7 @@ this:
 An open row that has not surfaced in 60 days (counting from `since` if it never has) is quiet. It
 keeps matching, because an old cause can still be the right one, but `lint`, `review` and the
 session-start line list it until you give it an until date, mark it `never`, or move it under
-`# resolved` yourself. That is the pressure that keeps the table relevant; nothing retires on age
+`# resolved` yourself with ` · resolved <date> (<why>)` at the end of its source. That is the pressure that keeps the table relevant; nothing retires on age
 alone.
 
 The opposite signal is loud: a row that surfaced on more than 10 of the last 30 days
@@ -78,19 +119,9 @@ are measured from it, and lines older than 30 days are dropped except each row's
 
 ## Example
 
-A row that explains a failure the agent would otherwise debug:
-
-    staging-down	(?i)staging.{0,80}502 Bad Gateway	out	Staging is down for the database migration; prod is unaffected.	2026-10-18	-	! curl -sf https://staging.example.com/healthz	migration plan
-
-The check inverts `curl`, so it exits 0, meaning the cause still holds, while the health check fails.
-Try the row before relying on the hook:
-
-    $ because match out 'GET https://staging.example.com/api -> 502 Bad Gateway'
-    Matches: Treat each as a hypothesis until its check runs:
-    - [staging-down] since 2026-10-18: Staging is down for the database migration; prod is unaffected. Confirm with: `! curl -sf https://staging.example.com/healthz` (exit 0 = still true). Source: migration plan.
-
-When a tool's output contains that text in a session, the agent sees the same lines under "That
-output matches a known cause."
+In the quick-start row, the check inverts `curl` with `!`, so it exits 0, meaning the cause still
+holds, while the health check fails. Once staging is back, `because review --apply` sees the check
+fail and moves the row under `# resolved`.
 
 ## Commands
 
@@ -98,19 +129,16 @@ output matches a known cause."
     because lint              parse the table and list rows with their expiry
     because review [--apply]  run checks; list or retire rows that no longer hold
     because match WHERE TEXT  show which rows TEXT would surface
+    because add ID MATCH ...  insert a row above `# resolved` (or one TSV row on stdin)
     because path              print the table's path
 
-`lint`, `review` and `match` work on the table directly and do not need the hook registered.
+`lint`, `review`, `match` and `add` work on the table directly and do not need the hook registered.
 
 ## Install
 
-Requires Go 1.26 or later, on Linux or macOS.
-
-    go install github.com/justinstimatze/because/cmd/because@latest
-
-or `make install` from a clone, which runs `go install` with the version stamped from the git tag.
-Then register the hook in `~/.claude/settings.json`, alongside any hooks already there. The `mcp__.*` matcher covers output from every
-MCP server's tools:
+Install the binary as in the quick start, or run `make install` from a clone, which stamps the
+version from the git tag. Then register the hook in `~/.claude/settings.json`, alongside any hooks
+already there. The `mcp__.*` matcher covers output from every MCP server's tools:
 
 ```json
 {

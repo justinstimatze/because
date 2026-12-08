@@ -8,7 +8,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -18,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -67,6 +67,8 @@ func main() {
 			break
 		}
 		err = runMatch(os.Stdout, os.Args[2], os.Args[3], time.Now())
+	case "add":
+		err = runAdd(os.Stdout, os.Args[2:], os.Stdin)
 	case "path":
 		fmt.Println(tablePath())
 	case "--version", "version":
@@ -87,6 +89,8 @@ func usage() {
   review [--apply]  run each active row's check; list (or with --apply, retire) rows that lapsed or no longer hold
   lint              parse the table and report its rows
   match WHERE TEXT  show which rows TEXT would surface (WHERE is in, out or reply)
+  add ID MATCH WHERE CAUSE SINCE UNTIL CHECK SOURCE
+                    insert a row above the resolved marker (or pass one tab-separated row on stdin)
   path              print the table's path`)
 }
 
@@ -104,8 +108,15 @@ func load() (*Table, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return Parse(f)
+	t, err := Parse(f)
+	if err == nil && len(t.Stranded) > 0 {
+		fmt.Fprintf(warnOut, "because: %d row(s) below %q look live but never match: %s; move them above it\n", len(t.Stranded), resolvedMarker, t.StrandedLines())
+	}
+	return t, err
 }
+
+// warnOut is where load reports stranded rows; a variable so tests can read it.
+var warnOut io.Writer = os.Stderr
 
 type hookInput struct {
 	Event          string          `json:"hook_event_name"`
@@ -453,61 +464,132 @@ func safe(s string) string {
 	}, s)
 }
 
+// Transcripts run to several GB, so the last turn is read from the end of the file: a window of
+// tailStart bytes, quadrupled until it holds a real user prompt, and never past tailMax. A window
+// that stops short of any prompt yields the assistant text it does hold.
+const (
+	tailStart = 4 << 20
+	tailMax   = 256 << 20
+)
+
 // lastTurnText returns the assistant text written since the last real user prompt (a prompt, not a
-// tool result), reading the transcript forward and resetting at each prompt.
+// tool result).
 func lastTurnText(path string) (string, error) {
+	return lastTurnTextWindow(path, tailStart, tailMax)
+}
+
+func lastTurnTextWindow(path string, window, max int64) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	for {
+		lines, whole, err := readTail(f, fi.Size(), window)
+		if err != nil {
+			return "", err
+		}
+		// Walk back to the newest prompt; its line and everything after it is the turn.
+		first := -1
+		for i := len(lines) - 1; i >= 0; i-- {
+			if isPrompt, _ := turnEntry(lines[i]); isPrompt {
+				first = i
+				break
+			}
+		}
+		if first < 0 && !whole && window < max {
+			window *= 4
+			continue
+		}
+		var parts []string
+		for _, l := range lines[max0(first):] {
+			if isPrompt, texts := turnEntry(l); !isPrompt {
+				parts = append(parts, texts...)
+			}
+		}
+		return strings.Join(parts, "\n"), nil
+	}
+}
+
+func max0(i int) int {
+	if i < 0 {
+		return 0
+	}
+	return i
+}
+
+// readTail returns the complete lines in the last window bytes of the file, dropping a partial
+// first line. whole reports that the window reached the start of the file.
+func readTail(f *os.File, size, window int64) (lines [][]byte, whole bool, err error) {
+	start := size - window
+	if start < 0 {
+		start = 0
+	}
+	buf := make([]byte, size-start)
+	if _, err := f.ReadAt(buf, start); err != nil && err != io.EOF {
+		return nil, false, err
+	}
+	if start > 0 {
+		i := bytes.IndexByte(buf, '\n')
+		if i < 0 {
+			return nil, false, nil
+		}
+		buf = buf[i+1:]
+	}
+	for _, l := range bytes.Split(buf, []byte{'\n'}) {
+		if len(l) > 0 {
+			lines = append(lines, l)
+		}
+	}
+	return lines, start == 0, nil
+}
+
+// turnEntry classifies one transcript line: a user prompt (string content or a text part, not a
+// tool result), or an assistant entry with its text parts.
+func turnEntry(line []byte) (isPrompt bool, texts []string) {
 	type part struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}
-	type entry struct {
+	var e struct {
 		Type    string `json:"type"`
 		Message struct {
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
-	var parts []string
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
-	for sc.Scan() {
-		var e entry
-		if json.Unmarshal(sc.Bytes(), &e) != nil {
-			continue
+	if json.Unmarshal(line, &e) != nil {
+		return false, nil
+	}
+	c := e.Message.Content
+	switch e.Type {
+	case "user":
+		var s string
+		if json.Unmarshal(c, &s) == nil {
+			return true, nil
 		}
-		c := e.Message.Content
-		switch e.Type {
-		case "user":
-			var s string
-			if json.Unmarshal(c, &s) == nil {
-				parts = nil
-				continue
-			}
-			var ps []part
-			if json.Unmarshal(c, &ps) == nil {
-				for _, p := range ps {
-					if p.Type == "text" {
-						parts = nil
-						break
-					}
+		var ps []part
+		if json.Unmarshal(c, &ps) == nil {
+			for _, p := range ps {
+				if p.Type == "text" {
+					return true, nil
 				}
 			}
-		case "assistant":
-			var ps []part
-			if json.Unmarshal(c, &ps) == nil {
-				for _, p := range ps {
-					if p.Type == "text" {
-						parts = append(parts, p.Text)
-					}
+		}
+	case "assistant":
+		var ps []part
+		if json.Unmarshal(c, &ps) == nil {
+			for _, p := range ps {
+				if p.Type == "text" {
+					texts = append(texts, p.Text)
 				}
 			}
 		}
 	}
-	return strings.Join(parts, "\n"), sc.Err()
+	return false, texts
 }
 
 // prose drops fenced blocks and inline code spans, so a quoted log line or command never counts as
@@ -539,7 +621,10 @@ func prose(text string) string {
 }
 
 func runLint(out io.Writer, now time.Time) error {
+	save := warnOut
+	warnOut = io.Discard // lint fails on stranded rows below, so skip the duplicate warning
 	t, err := load()
+	warnOut = save
 	if err != nil {
 		return err
 	}
@@ -568,6 +653,9 @@ func runLint(out io.Writer, now time.Time) error {
 		if n := len(r.Cause) + len(r.Check) + len(r.Source); n > maxRowChars {
 			fmt.Fprintf(out, "warning: %s injects %d characters; keep a row under %d so three fit well inside one hook message\n", r.ID, n, maxRowChars)
 		}
+	}
+	if len(t.Stranded) > 0 {
+		return fmt.Errorf("%d row(s) below %q are not marked resolved and never match: %s; move them above the %q line", len(t.Stranded), resolvedMarker, t.StrandedLines(), resolvedMarker)
 	}
 	if len(t.Active) > maxActive {
 		fmt.Fprintf(out, "warning: %d active rows; every hooked call parses all of them; retire rows that no longer earn a place past %d\n", len(t.Active), maxActive)
@@ -745,17 +833,20 @@ func retire(t *Table, vs []verdict, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	fi, err := os.Stat(p)
+	unlock, err := lockTable(p)
 	if err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	_ = os.Remove(tmp)
-	if err := os.WriteFile(tmp, buf.Bytes(), fi.Mode().Perm()); err != nil {
+	defer unlock()
+	// A row added while the checks ran would be lost by writing the table read before them.
+	f, err := os.Open(p)
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, fi.Mode().Perm()); err != nil {
-		return err
+	current, err := Parse(f)
+	f.Close()
+	if err != nil || !slices.Equal(current.Lines, t.Lines) {
+		return fmt.Errorf("the table changed while review ran, left unchanged; rerun review --apply")
 	}
-	return os.Rename(tmp, p)
+	return writeTable(p, buf.Bytes())
 }
