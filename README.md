@@ -11,22 +11,37 @@ Requires Go 1.26 or later, on Linux or macOS.
 
     go install github.com/justinstimatze/because/cmd/because@latest
 
-Make sure `$(go env GOPATH)/bin` is on your `PATH`. Then add one row (the eight fields are explained
-under [The table](#the-table)) and check that it matches:
+Make sure `$(go env GOPATH)/bin` is on your `PATH`. Then add one row and check that it matches:
 
     because add staging-down '(?i)staging.{0,80}502 Bad Gateway' out \
       'Staging is down for the database migration; prod is unaffected.' 2026-10-18 - \
       '! curl -sf https://staging.example.com/healthz' 'migration plan'
     because match out 'GET https://staging.example.com/api -> 502 Bad Gateway'
 
-which prints:
+The eight arguments to `add`, in order:
+
+1. `staging-down` is the id, unique in the table.
+2. `(?i)staging.{0,80}502 Bad Gateway` is the match, a regex for the symptom text.
+3. `out` is where to look for it: `out` is a tool's output (`in` is a tool's input, `reply` the
+   agent's reply).
+4. The sentence is the cause the agent is told.
+5. `2026-10-18` is since, the day you learned the cause.
+6. `-` is until, the day the row stops matching; `-` means no end date.
+7. The `curl` line is the check, a shell command whose exit 0 means the cause still holds. The
+   leading `!` inverts it, so here the cause holds while the health check fails.
+8. `migration plan` is the source, telling the agent where the cause came from.
+
+`because match` prints:
 
     Matches: Treat each as a hypothesis until its check runs:
     - [staging-down] since 2026-10-18: Staging is down for the database migration; prod is unaffected. Confirm with: `! curl -sf https://staging.example.com/healthz` (exit 0 = still true). Source: migration plan.
 
-To have Claude Code do this on its own, register the hook ([Install](#install)). From then on, when a
-tool's output contains that text, the agent sees the same lines under "That output matches a known
-cause."
+The agent sees these same lines once the hook is registered: when a tool's output contains the
+symptom, the hook adds them to its context under "That output matches a known cause."
+
+`because add` creates the table, `~/.claude/because.tsv`, the first time you use it. Nothing so far
+has touched your Claude Code settings: the hook does nothing until you register it
+([Install](#install)).
 
 ## Why
 
@@ -49,8 +64,9 @@ says so in one line.
 
 ## The table
 
-`~/.claude/because.tsv` (or `$BECAUSE_FILE`; `because path` prints which). `because add` creates it.
-One row per line, eight tab-separated fields; blank lines and `#` comments are ignored:
+The table lives at `~/.claude/because.tsv`, or at `$BECAUSE_FILE` if that is set; `because path`
+prints which, and `because add` creates the file if it is missing. It holds one row per line,
+eight tab-separated fields; blank lines and `#` comments are ignored:
 
     id  match  where  cause  since  until  check  source
 
@@ -159,8 +175,9 @@ through. A table that fails to parse is reported at session start.
 Each hooked call reads and compiles the whole table, then checks every active row for that hook
 against at most 64 KiB of text (the first and last 32 KiB of longer output). A row's regex runs only
 when the text contains one of the literals any match would need, so a row costs a substring scan on
-most calls: on 64 KiB of build output a call takes about 6 ms with a few dozen rows and 40 ms with
-a thousand. A hit injects at most three rows, each row once per session, cut to 9,000 characters so
+most calls. A whole `because hook` call on 64 KiB of build output takes about 2 ms with 30 rows
+and about 30 ms with 1,000 (the average of 50 runs with similar synthetic rows, on an Intel Core
+i7-1165G7 laptop running Linux). A hit injects at most three rows, each row once per session, cut to 9,000 characters so
 Claude Code delivers it inline rather than moving it to a file. `because lint` warns past 500 active
 rows or a row over 800 characters.
 
