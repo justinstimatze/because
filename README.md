@@ -64,7 +64,8 @@ tab-separated fields; blank lines and `#` comments are ignored:
 - `source` is free text telling the agent where the cause came from, or `-`.
 
 Add new rows above the `# resolved` line, not at the end of the file once that line exists: a row
-below it is treated as resolved and never matches.
+below it is history and never matches. `because lint` fails on a live-looking row down there (no
+resolved stamp, not past its until date) and names its line; `match` and `hook` warn on stderr.
 
 Rows are never deleted. `because review --apply` moves a row whose until date has passed, or whose
 check exits non-zero, below a `# resolved` line and stamps its source with the date and reason. A
@@ -79,7 +80,7 @@ this:
 An open row that has not surfaced in 60 days (counting from `since` if it never has) is quiet. It
 keeps matching, because an old cause can still be the right one, but `lint`, `review` and the
 session-start line list it until you give it an until date, mark it `never`, or move it under
-`# resolved` yourself. That is the pressure that keeps the table relevant; nothing retires on age
+`# resolved` yourself with ` · resolved <date> (<why>)` at the end of its source. That is the pressure that keeps the table relevant; nothing retires on age
 alone.
 
 The opposite signal is loud: a row that surfaced on more than 10 of the last 30 days

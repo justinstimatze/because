@@ -31,6 +31,7 @@ type Row struct {
 
 const (
 	resolvedMarker = "# resolved"
+	resolvedStamp  = " · resolved " // what retire appends to a row's source
 	directive      = "#!"
 	quietLife      = 60 * 24 * time.Hour
 	dateLayout     = "2006-01-02"
@@ -44,6 +45,10 @@ var wheres = map[string]bool{"in": true, "out": true, "reply": true}
 type Table struct {
 	Active   []Row
 	Resolved []Row
+	// Stranded are rows below the resolved marker that look live: not stamped resolved by retire and
+	// not past their until date. They never match, which is almost always a row appended to the end of
+	// the file after the marker appeared. Lint fails on them; match and hook warn.
+	Stranded []Row
 	Lines    []string
 	// SkipTools and SkipText come from `#! skip-tools REGEX` and `#! skip-text REGEX` lines. A tool
 	// call whose name matches SkipTools, or whose input matches SkipText, is not matched at all: it
@@ -84,6 +89,9 @@ func Parse(r io.Reader) (*Table, error) {
 		}
 		if resolved {
 			t.Resolved = append(t.Resolved, row)
+			if !strings.Contains(row.Source, resolvedStamp) && !row.Lapsed(time.Now()) {
+				t.Stranded = append(t.Stranded, row)
+			}
 		} else {
 			t.Active = append(t.Active, row)
 		}
@@ -272,4 +280,13 @@ func containsAny(s string, subs []string) bool {
 		}
 	}
 	return false
+}
+
+// StrandedLines names the lines of Stranded rows, for the lint error and the match/hook warning.
+func (t *Table) StrandedLines() string {
+	var b []string
+	for _, r := range t.Stranded {
+		b = append(b, fmt.Sprintf("line %d (%s)", r.Line, r.ID))
+	}
+	return strings.Join(b, ", ")
 }

@@ -104,8 +104,15 @@ func load() (*Table, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return Parse(f)
+	t, err := Parse(f)
+	if err == nil && len(t.Stranded) > 0 {
+		fmt.Fprintf(warnOut, "because: %d row(s) below %q look live but never match: %s; move them above it\n", len(t.Stranded), resolvedMarker, t.StrandedLines())
+	}
+	return t, err
 }
+
+// warnOut is where load reports stranded rows; a variable so tests can read it.
+var warnOut io.Writer = os.Stderr
 
 type hookInput struct {
 	Event          string          `json:"hook_event_name"`
@@ -539,7 +546,10 @@ func prose(text string) string {
 }
 
 func runLint(out io.Writer, now time.Time) error {
+	save := warnOut
+	warnOut = io.Discard // lint fails on stranded rows below, so skip the duplicate warning
 	t, err := load()
+	warnOut = save
 	if err != nil {
 		return err
 	}
@@ -568,6 +578,9 @@ func runLint(out io.Writer, now time.Time) error {
 		if n := len(r.Cause) + len(r.Check) + len(r.Source); n > maxRowChars {
 			fmt.Fprintf(out, "warning: %s injects %d characters; keep a row under %d so three fit well inside one hook message\n", r.ID, n, maxRowChars)
 		}
+	}
+	if len(t.Stranded) > 0 {
+		return fmt.Errorf("%d row(s) below %q are not marked resolved and never match: %s; move them above the %q line", len(t.Stranded), resolvedMarker, t.StrandedLines(), resolvedMarker)
 	}
 	if len(t.Active) > maxActive {
 		fmt.Fprintf(out, "warning: %d active rows; every hooked call parses all of them; retire rows that no longer earn a place past %d\n", len(t.Active), maxActive)

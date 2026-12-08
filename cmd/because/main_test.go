@@ -446,3 +446,30 @@ func TestARowSurfacingOnManyDaysIsLoudButParallelSessionsCountOnce(t *testing.T)
 		t.Fatal("compaction lost the last hit or kept old days")
 	}
 }
+
+func TestLintFailsOnALiveRowStrandedBelowTheResolvedMarker(t *testing.T) {
+	setup(t, sample+"stranded\tstranded thing\tout\tAppended after the marker.\t2026-10-18\t-\t-\tnotes\n")
+	var out bytes.Buffer
+	err := runLint(&out, today)
+	if err == nil || !strings.Contains(err.Error(), "stranded") || !strings.Contains(err.Error(), "line 9") || !strings.Contains(err.Error(), "above") {
+		t.Fatalf("lint error = %v, want one naming line 9 and saying to move it above the marker", err)
+	}
+	setup(t, sample)
+	if err := runLint(&out, today); err != nil {
+		t.Fatalf("lint failed on a table with only stamped resolved rows: %v", err)
+	}
+}
+
+func TestMatchWarnsOnStderrAboutAStrandedRow(t *testing.T) {
+	setup(t, sample+"stranded\tstranded thing\tout\tAppended after the marker.\t2026-10-18\t-\t-\tnotes\n")
+	var w bytes.Buffer
+	save := warnOut
+	warnOut = &w
+	defer func() { warnOut = save }()
+	if err := runMatch(io.Discard, "out", "stranded thing", today); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(w.String(), "line 9") {
+		t.Fatalf("warning = %q, want it to name line 9", w.String())
+	}
+}
