@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `because add` inserts a row above the `# resolved` line, validated by the parser `lint` uses and
+  written atomically under a lock. Appending with `>>` put rows below that line, where they never
+  match.
+- `because lint` fails on live-looking rows below `# resolved`; `match` and `hook` warn about them.
+- `review --apply` leaves the table unchanged if it was edited while the checks ran.
+
 ## v0.1.0
 
 First tagged release.

@@ -11,10 +11,12 @@ Requires Go 1.26 or later, on Linux or macOS.
 
     go install github.com/justinstimatze/because/cmd/because@latest
 
-Make sure `$(go env GOPATH)/bin` is on your `PATH`. Then write one row (a tab-separated line; the
-columns are explained under [The table](#the-table)) and check that it matches:
+Make sure `$(go env GOPATH)/bin` is on your `PATH`. Then add one row (the eight fields are explained
+under [The table](#the-table)) and check that it matches:
 
-    printf 'staging-down\t(?i)staging.{0,80}502 Bad Gateway\tout\tStaging is down for the database migration; prod is unaffected.\t2026-10-18\t-\t! curl -sf https://staging.example.com/healthz\tmigration plan\n' >> ~/.claude/because.tsv
+    because add staging-down '(?i)staging.{0,80}502 Bad Gateway' out \
+      'Staging is down for the database migration; prod is unaffected.' 2026-10-18 - \
+      '! curl -sf https://staging.example.com/healthz' 'migration plan'
     because match out 'GET https://staging.example.com/api -> 502 Bad Gateway'
 
 which prints:
@@ -47,9 +49,8 @@ says so in one line.
 
 ## The table
 
-`~/.claude/because.tsv` (or `$BECAUSE_FILE`; `because path` prints which). Create and edit it in a
-text editor that keeps tab characters. One row per line, eight
-tab-separated fields; blank lines and `#` comments are ignored:
+`~/.claude/because.tsv` (or `$BECAUSE_FILE`; `because path` prints which). `because add` creates it.
+One row per line, eight tab-separated fields; blank lines and `#` comments are ignored:
 
     id  match  where  cause  since  until  check  source
 
@@ -63,9 +64,21 @@ tab-separated fields; blank lines and `#` comments are ignored:
   under `sh -c` from your home directory, so use absolute or `~` paths.
 - `source` is free text telling the agent where the cause came from, or `-`.
 
-Add new rows above the `# resolved` line, not at the end of the file once that line exists: a row
-below it is history and never matches. `because lint` fails on a live-looking row down there (no
-resolved stamp, not past its until date) and names its line; `match` and `hook` warn on stderr.
+### Adding a row
+
+Add rows with `because add`, never by appending to the file with `>>`. Once the table has a
+`# resolved` line, a row appended to the end lands below it, and a row there is history and never
+matches. `because add` inserts the row above that line, checks it with the same parser `lint` uses,
+refuses a malformed row or an id already in the table, and rewrites the file atomically. Give it the
+eight fields as arguments (an empty `until`, `check` or `source` is written as `-`), or one
+tab-separated row on stdin:
+
+    because add ID MATCH WHERE CAUSE SINCE UNTIL CHECK SOURCE
+    printf '%s\n' "$row" | because add
+
+You can still edit the table by hand in an editor that keeps tab characters. `because lint` fails on
+a live-looking row below `# resolved` (no resolved stamp, not past its until date) and names its
+line; `match` and `hook` warn on stderr.
 
 Rows are never deleted. `because review --apply` moves a row whose until date has passed, or whose
 check exits non-zero, below a `# resolved` line and stamps its source with the date and reason. A
@@ -116,9 +129,10 @@ fail and moves the row under `# resolved`.
     because lint              parse the table and list rows with their expiry
     because review [--apply]  run checks; list or retire rows that no longer hold
     because match WHERE TEXT  show which rows TEXT would surface
+    because add ID MATCH ...  insert a row above `# resolved` (or one TSV row on stdin)
     because path              print the table's path
 
-`lint`, `review` and `match` work on the table directly and do not need the hook registered.
+`lint`, `review`, `match` and `add` work on the table directly and do not need the hook registered.
 
 ## Install
 

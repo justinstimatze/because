@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -67,6 +68,8 @@ func main() {
 			break
 		}
 		err = runMatch(os.Stdout, os.Args[2], os.Args[3], time.Now())
+	case "add":
+		err = runAdd(os.Stdout, os.Args[2:], os.Stdin)
 	case "path":
 		fmt.Println(tablePath())
 	case "--version", "version":
@@ -87,6 +90,8 @@ func usage() {
   review [--apply]  run each active row's check; list (or with --apply, retire) rows that lapsed or no longer hold
   lint              parse the table and report its rows
   match WHERE TEXT  show which rows TEXT would surface (WHERE is in, out or reply)
+  add ID MATCH WHERE CAUSE SINCE UNTIL CHECK SOURCE
+                    insert a row above the resolved marker (or pass one tab-separated row on stdin)
   path              print the table's path`)
 }
 
@@ -758,17 +763,20 @@ func retire(t *Table, vs []verdict, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	fi, err := os.Stat(p)
+	unlock, err := lockTable(p)
 	if err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	_ = os.Remove(tmp)
-	if err := os.WriteFile(tmp, buf.Bytes(), fi.Mode().Perm()); err != nil {
+	defer unlock()
+	// A row added while the checks ran would be lost by writing the table read before them.
+	f, err := os.Open(p)
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, fi.Mode().Perm()); err != nil {
-		return err
+	current, err := Parse(f)
+	f.Close()
+	if err != nil || !slices.Equal(current.Lines, t.Lines) {
+		return fmt.Errorf("the table changed while review ran, left unchanged; rerun review --apply")
 	}
-	return os.Rename(tmp, p)
+	return writeTable(p, buf.Bytes())
 }
