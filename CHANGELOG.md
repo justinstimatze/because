@@ -1,0 +1,12 @@
+# Changelog
+
+## v0.1.0
+
+First tagged release.
+
+- Hook for Claude Code that matches a table of known causes against tool output (`out`), tool input
+  (`in`) and the agent's reply (`reply`), surfacing each matching row once per session.
+- `because lint`, `review [--apply]`, `match` and `path` commands.
+- Rows are retired under a `# resolved` line, never deleted; open rows are flagged when quiet (60
+  days without a hit) or loud (more than 10 of the last 30 days).
+- `#! skip-tools` and `#! skip-text` directives to keep documentation from matching its own rows.
