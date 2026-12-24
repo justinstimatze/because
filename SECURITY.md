@@ -21,7 +21,7 @@ check; it only prints the command as text for the agent to consider.
 **What it writes.** `because review --apply` rewrites the table in place, through a temporary file
 and a rename, and only after the rewritten text parses. It follows a symlinked table to its target
 and keeps the file's permissions. The hook appends seen row ids to
-`seen-<session id>` under `$BECAUSE_STATE_DIR` (default: your user cache directory, `because/`),
+`seen-<session id>` (plus the agent id, for a subagent) under `$BECAUSE_STATE_DIR` (default: your user cache directory, `because/`),
 mode 0600, so a row surfaces once per session, and appends a dated line per surfaced row to `hits.tsv`
 beside them.
 

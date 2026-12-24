@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `out` rows match the output of failed tool calls, which Claude Code sends to `PostToolUseFailure`.
+  Existing installs need that hook added to `settings.json`; see Install in the README.
+- A row can surface again after the conversation is compacted, since the summary can drop it.
+- A row shown to a subagent no longer counts as shown to its parent or to other subagents.
 - `because add` inserts a row above the `# resolved` line, validated by the parser `lint` uses and
   written atomically under a lock. Appending with `>>` put rows below that line, where they never
   match.
