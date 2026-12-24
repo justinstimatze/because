@@ -293,6 +293,24 @@ func TestStopBlocksOnceOnAStalePremiseInThisTurnsProse(t *testing.T) {
 	}
 }
 
+// Compaction clears what the session has seen. When it lands between a block and the revised reply,
+// Claude Code keeps stop_hook_active true, and that alone must let the revision through; otherwise a
+// session near its context limit could alternate between compacting and being blocked.
+func TestACompactionDuringARevisionDoesNotBlockItAgain(t *testing.T) {
+	setup(t, sample)
+	tp := writeTranscript(t, "The widget cache is off by default.")
+	stop := func(active bool) string {
+		return hook(t, map[string]any{"hook_event_name": "Stop", "session_id": "s", "transcript_path": tp, "stop_hook_active": active})
+	}
+	if stop(false) == "" {
+		t.Fatal("the first reply was not blocked")
+	}
+	hook(t, map[string]any{"hook_event_name": "SessionStart", "session_id": "s", "source": "compact"})
+	if out := stop(true); out != "" {
+		t.Fatalf("blocked the revision after a compaction: %q", out)
+	}
+}
+
 func TestStopIgnoresEarlierTurnsAndCodeSpans(t *testing.T) {
 	setup(t, sample)
 	tp := writeTranscript(t, "The old ticket says `widget cache is off by default`, which is stale.")

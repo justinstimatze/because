@@ -156,8 +156,10 @@ fail and moves the row under `# resolved`.
 Install the binary as in the quick start, or run `make install` from a clone, which stamps the
 version from the git tag. Then register the hook in `~/.claude/settings.json`, alongside any hooks
 already there. The `mcp__.*` matcher covers output from every MCP server's tools.
-Claude Code sends a command that exits non-zero to `PostToolUseFailure`, not `PostToolUse`, so an `out`
-row needs both to see every result:
+Claude Code sends each result to one of two hooks: a failed call, such as a command that exits
+non-zero, goes to `PostToolUseFailure`, and the rest go to `PostToolUse`. A few failures count as
+results, such as `grep` finding nothing or a page that returns 404. An `out` row needs both hooks to
+see everything:
 
 ```json
 {
@@ -185,7 +187,8 @@ i7-1165G7 laptop running Linux). A hit injects at most three rows, cut to 9,000 
 Claude Code delivers it inline rather than moving it to a file. `because lint` warns past 500 active
 rows or a row over 800 characters.
 
-A command run in the background returns before it has printed anything, so its output is not matched.
+A command started in the background returns before it has printed anything, so its output is not
+matched. A call you deny or interrupt reaches neither output hook.
 
 ## Security
 
