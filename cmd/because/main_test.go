@@ -159,6 +159,49 @@ func TestPostToolUseInjectsTheCauseWithItsCheckOncePerSession(t *testing.T) {
 	}
 }
 
+// The shape Claude Code 2.1.358 sends when a command exits non-zero: error text, no tool_response.
+func TestAFailedCallsErrorTextMatchesOutRows(t *testing.T) {
+	setup(t, sample)
+	out := hook(t, map[string]any{
+		"hook_event_name": "PostToolUseFailure", "session_id": "s", "tool_name": "Bash",
+		"tool_input": map[string]any{"command": "gh api x"},
+		"error":      "Exit code 1\nHTTP 403: Dependabot alerts are disabled for this repository.",
+	})
+	if !strings.Contains(out, "Alerts are off on purpose.") || !strings.Contains(out, `"hookEventName":"PostToolUseFailure"`) {
+		t.Fatalf("no injection: %q", out)
+	}
+}
+
+func TestARowSurfacesAgainAfterCompactionButNotAfterResume(t *testing.T) {
+	setup(t, sample)
+	call := func(session string) string {
+		return hook(t, map[string]any{
+			"hook_event_name": "PostToolUse", "session_id": session, "tool_name": "Bash",
+			"tool_input":    map[string]any{"command": "gh api x"},
+			"tool_response": map[string]any{"stdout": "Dependabot alerts are disabled"},
+		})
+	}
+	start := func(source string) {
+		hook(t, map[string]any{"hook_event_name": "SessionStart", "session_id": "s1", "source": source})
+	}
+	call("s1")
+	call("s2")
+	start("resume")
+	if out := call("s1"); out != "" {
+		t.Fatalf("resume keeps the conversation, but the row surfaced again: %q", out)
+	}
+	start("compact")
+	if out := call("s1"); out == "" {
+		t.Fatal("the row did not surface again after compaction")
+	}
+	if out := call("s1"); out != "" {
+		t.Fatalf("surfaced twice after one compaction: %q", out)
+	}
+	if out := call("s2"); out != "" {
+		t.Fatalf("compacting s1 reset s2: %q", out)
+	}
+}
+
 func TestOutputMatchesUnescapedTextNotRawJSON(t *testing.T) {
 	setup(t, "q\t\"quotedKey\":true\tout\tThe quoted key matched.\t2026-10-18\t-\t-\tx\n")
 	out := hook(t, map[string]any{

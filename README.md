@@ -53,11 +53,12 @@ arrives:
 
 | where   | hook        | matched against                                         | effect                                         |
 | ------- | ----------- | ------------------------------------------------------- | ---------------------------------------------- |
-| `out`   | PostToolUse | every string in the tool's JSON output, unescaped       | adds the cause to the agent's context          |
+| `out`   | PostToolUse, PostToolUseFailure | every string in the tool's JSON output, or a failed call's error text | adds the cause to the agent's context          |
 | `in`    | PreToolUse  | the tool's input: the command, or the file content      | adds the cause to the agent's context          |
 | `reply` | Stop        | the reply the agent just wrote, minus code spans/fences | blocks the reply once so the agent can revise  |
 
-A row surfaces at most once per session, at most three rows per hit. Each is framed as a hypothesis
+A row surfaces at most once per session, and may surface again after the conversation is compacted,
+since the summary can drop it. A hit adds at most three rows. Each is framed as a hypothesis
 with its check command; whether to run it is the agent's call. At session start the hook
 stays quiet unless some row needs review (see [Staying relevant](#staying-relevant)), and then it
 says so in one line.
@@ -154,13 +155,16 @@ fail and moves the row under `# resolved`.
 
 Install the binary as in the quick start, or run `make install` from a clone, which stamps the
 version from the git tag. Then register the hook in `~/.claude/settings.json`, alongside any hooks
-already there. The `mcp__.*` matcher covers output from every MCP server's tools:
+already there. The `mcp__.*` matcher covers output from every MCP server's tools.
+Claude Code sends a command that exits non-zero to `PostToolUseFailure`, not `PostToolUse`, so an `out`
+row needs both to see every result:
 
 ```json
 {
   "hooks": {
     "PreToolUse":   [{ "matcher": "Bash|Write|Edit",        "hooks": [{ "type": "command", "command": "because hook", "timeout": 5 }] }],
     "PostToolUse":  [{ "matcher": "Bash|mcp__.*|WebFetch",  "hooks": [{ "type": "command", "command": "because hook", "timeout": 5 }] }],
+    "PostToolUseFailure": [{ "matcher": "Bash|mcp__.*|WebFetch", "hooks": [{ "type": "command", "command": "because hook", "timeout": 5 }] }],
     "Stop":         [{ "hooks": [{ "type": "command", "command": "because hook", "timeout": 5 }] }],
     "SessionStart": [{ "hooks": [{ "type": "command", "command": "because hook", "timeout": 5 }] }]
   }
@@ -177,9 +181,11 @@ against at most 64 KiB of text (the first and last 32 KiB of longer output). A r
 when the text contains one of the literals any match would need, so a row costs a substring scan on
 most calls. A whole `because hook` call on 64 KiB of build output takes about 2 ms with 30 rows
 and about 30 ms with 1,000 (the average of 50 runs with similar synthetic rows, on an Intel Core
-i7-1165G7 laptop running Linux). A hit injects at most three rows, each row once per session, cut to 9,000 characters so
+i7-1165G7 laptop running Linux). A hit injects at most three rows, cut to 9,000 characters so
 Claude Code delivers it inline rather than moving it to a file. `because lint` warns past 500 active
 rows or a row over 800 characters.
+
+A command run in the background returns before it has printed anything, so its output is not matched.
 
 ## Security
 
