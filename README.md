@@ -58,7 +58,7 @@ arrives:
 | `reply` | Stop        | the reply the agent just wrote, minus code spans/fences | blocks the reply once so the agent can revise  |
 
 A row surfaces at most once per session, and may surface again after the conversation is compacted,
-since the summary can drop it. A hit adds at most three rows. Each is framed as a hypothesis
+since the summary can drop it. A subagent has its own context, so it counts as its own session. A hit adds at most three rows. Each is framed as a hypothesis
 with its check command; whether to run it is the agent's call. At session start the hook
 stays quiet unless some row needs review (see [Staying relevant](#staying-relevant)), and then it
 says so in one line.

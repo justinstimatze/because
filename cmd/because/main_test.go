@@ -202,6 +202,31 @@ func TestARowSurfacesAgainAfterCompactionButNotAfterResume(t *testing.T) {
 	}
 }
 
+// A subagent's calls carry its parent's session id plus an agent_id. Its context is its own, so what
+// it was shown says nothing about what the parent or another subagent has seen.
+func TestARowShownToASubagentStillSurfacesForItsParent(t *testing.T) {
+	setup(t, sample)
+	call := func(agent string) string {
+		in := map[string]any{
+			"hook_event_name": "PostToolUseFailure", "session_id": "s", "tool_name": "Bash",
+			"tool_input": map[string]any{"command": "gh api x"},
+			"error":      "Exit code 1\nDependabot alerts are disabled",
+		}
+		if agent != "" {
+			in["agent_id"] = agent
+		}
+		return hook(t, in)
+	}
+	for _, agent := range []string{"a1", "a2", ""} {
+		if call(agent) == "" {
+			t.Errorf("agent %q: the row did not surface", agent)
+		}
+		if out := call(agent); out != "" {
+			t.Errorf("agent %q: the row surfaced twice: %q", agent, out)
+		}
+	}
+}
+
 func TestOutputMatchesUnescapedTextNotRawJSON(t *testing.T) {
 	setup(t, "q\t\"quotedKey\":true\tout\tThe quoted key matched.\t2026-10-18\t-\t-\tx\n")
 	out := hook(t, map[string]any{

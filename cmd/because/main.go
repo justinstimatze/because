@@ -121,6 +121,7 @@ var warnOut io.Writer = os.Stderr
 type hookInput struct {
 	Event          string          `json:"hook_event_name"`
 	SessionID      string          `json:"session_id"`
+	AgentID        string          `json:"agent_id"` // set when a subagent made the call; session_id is its parent's
 	ToolName       string          `json:"tool_name"`
 	ToolInput      json.RawMessage `json:"tool_input"`
 	ToolResponse   json.RawMessage `json:"tool_response"`
@@ -128,6 +129,15 @@ type hookInput struct {
 	Source         string          `json:"source"` // SessionStart: startup, resume, clear or compact
 	TranscriptPath string          `json:"transcript_path"`
 	StopHookActive bool            `json:"stop_hook_active"`
+}
+
+// seenKey names the context whose shown rows are tracked. A subagent shares its parent's session id
+// but not its context, so each keeps its own.
+func (h hookInput) seenKey() string {
+	if h.SessionID == "" || h.AgentID == "" {
+		return h.SessionID
+	}
+	return h.SessionID + "-" + h.AgentID
 }
 
 // runHook never fails the session: a broken table or unreadable input is reported on stderr and at
@@ -139,7 +149,7 @@ func runHook(in io.Reader, out io.Writer, now time.Time) error {
 		return nil
 	}
 	if h.Event == "SessionStart" && h.Source == "compact" {
-		forgetSeen(h.SessionID)
+		forgetSeen(h.seenKey())
 	}
 	t, err := load()
 	if err != nil {
@@ -184,7 +194,7 @@ func runHook(in io.Reader, out io.Writer, now time.Time) error {
 		if touchesTable(h.ToolInput) || t.Skip(h.ToolName, input) {
 			return nil
 		}
-		hits := unseen(h.SessionID, t.Hits("in", input, now), now)
+		hits := unseen(h.seenKey(), t.Hits("in", input, now), now)
 		if len(hits) > 0 {
 			emitContext(out, h.Event, render(hits, "This tool call names something with a known cause."))
 		}
@@ -197,7 +207,7 @@ func runHook(in io.Reader, out io.Writer, now time.Time) error {
 		if h.Event == "PostToolUseFailure" {
 			output = h.Error
 		}
-		hits := unseen(h.SessionID, t.Hits("out", haystack(output), now), now)
+		hits := unseen(h.seenKey(), t.Hits("out", haystack(output), now), now)
 		if len(hits) > 0 {
 			emitContext(out, h.Event, render(hits, "That output matches a known cause."))
 		}
@@ -209,7 +219,7 @@ func runHook(in io.Reader, out io.Writer, now time.Time) error {
 		if err != nil || text == "" {
 			return nil
 		}
-		hits := unseen(h.SessionID, t.Hits("reply", prose(text), now), now)
+		hits := unseen(h.seenKey(), t.Hits("reply", prose(text), now), now)
 		if len(hits) > 0 {
 			msg := render(hits, "Your reply rests on a premise with a recorded correction.") +
 				"\nRevise the reply if the correction applies; if it doesn't, stop as you were."
@@ -307,8 +317,9 @@ func capped(s string) string {
 }
 
 // unseen keeps the first maxHits rows this session has not been shown, and records them, so one
-// cause surfaces once per session (again after a compaction) rather than on every matching call. It also stamps each shown
-// row's last-hit date, which is what review's quiet check reads.
+// cause surfaces once per session (again after a compaction) rather than on every matching call. A
+// subagent counts as its own session: see seenKey. It also stamps each shown row's last-hit date,
+// which is what review's quiet check reads.
 func unseen(session string, rows []Row, now time.Time) []Row {
 	if len(rows) == 0 {
 		return nil
